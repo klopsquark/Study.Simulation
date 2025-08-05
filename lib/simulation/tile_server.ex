@@ -7,6 +7,7 @@ defmodule Simulation.TileServer do
   
   alias Simulation.Entity
   alias Simulation.Config.Simulation, as: SimConfig
+  alias Simulation.StateCache
 
   defstruct id: nil,
             type: :conveyor,
@@ -28,6 +29,13 @@ defmodule Simulation.TileServer do
       type: Keyword.get(opts, :type, :conveyor),
       config: Keyword.get(opts, :config, %{})
     }
+    
+    # Register ourselves in the PID cache for efficient broadcasting
+    StateCache.register_tile_pid(state.id, self())
+    
+    # Also populate initial state in cache
+    StateCache.update_tile_state(state.id, state)
+    
     {:ok, state}
   end
 
@@ -55,6 +63,10 @@ defmodule Simulation.TileServer do
         _ ->
           state
       end
+    
+    # Update cache if state changed
+    update_cache_if_changed(state, new_state)
+    
     {:noreply, new_state}
   end
 
@@ -64,6 +76,10 @@ defmodule Simulation.TileServer do
       Logger.debug("Tile #{inspect(state.id)} accepting entity from #{inspect(from_pid)}")
       GenServer.cast(from_pid, :entity_accepted)
       new_state = accept_entity(state, entity, from_pid)
+      
+      # Update cache for state change
+      update_cache_if_changed(state, new_state)
+      
       {:noreply, new_state}
     else
       Logger.debug("Tile #{inspect(state.id)} is occupied, rejecting entity")
@@ -75,6 +91,10 @@ defmodule Simulation.TileServer do
   def handle_cast(:entity_accepted, state) do
     Logger.debug("Tile #{inspect(state.id)} received entity_accepted, clearing entity")
     new_state = %{state | occupied_by: nil, internal_counter: 0}
+    
+    # Update cache for state change
+    update_cache_if_changed(state, new_state)
+    
     {:noreply, new_state}
   end
 
@@ -152,5 +172,20 @@ defmodule Simulation.TileServer do
   defp via_tuple(id) do
     registry_name = SimConfig.get(:registry, :name)
     {:via, Registry, {registry_name, id}}
+  end
+  
+  # Cache management helper
+  defp update_cache_if_changed(old_state, new_state) do
+    if StateCache.is_state_dirty?(old_state.id, new_state) do
+      StateCache.update_tile_state(old_state.id, new_state)
+    end
+  end
+  
+  @impl true
+  def terminate(_reason, state) do
+    # Clean up cache entries
+    StateCache.unregister_tile_pid(state.id)
+    StateCache.invalidate_tile(state.id)
+    :ok
   end
 end

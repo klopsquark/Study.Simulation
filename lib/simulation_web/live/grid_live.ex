@@ -7,9 +7,10 @@ defmodule SimulationWeb.GridLive do
   @impl true
   def mount(_params, _session, socket) do
     if connected?(socket) do
-      # Subscribe to simulation events
+      # Subscribe to both simulation events and UI-specific batch updates
       pubsub_topic = SimConfig.get(:pubsub, :topic)
       Phoenix.PubSub.subscribe(Simulation.PubSub, pubsub_topic)
+      Phoenix.PubSub.subscribe(Simulation.PubSub, "#{pubsub_topic}:ui")
     end
     
     # Get the initial grid state with debugging
@@ -18,18 +19,28 @@ defmodule SimulationWeb.GridLive do
     
     {:ok, assign(socket, 
       grid_state: grid_state,
-      step_count: 0
+      step_count: 0,
+      last_update: System.monotonic_time(:millisecond)
     )}
   end
   
   @impl true
   def handle_info({:tick, step}, socket) do
-    # Update the grid state on each tick
-    grid_state = Simulation.get_grid_state_alt()
+    # Just update step count on tick - batch state update will come separately
+    {:noreply, assign(socket, step_count: step)}
+  end
+  
+  @impl true
+  def handle_info({:batch_state_update, grid_state, step}, socket) do
+    # Efficient batch state update from cache
+    current_time = System.monotonic_time(:millisecond)
+    
+    Logger.debug("LiveView: Received batch state update with #{map_size(grid_state)} tiles")
     
     {:noreply, assign(socket, 
       grid_state: grid_state,
-      step_count: step
+      step_count: step,
+      last_update: current_time
     )}
   end
 

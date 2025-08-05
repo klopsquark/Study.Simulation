@@ -15,6 +15,9 @@ defmodule Simulation.Application do
       {Phoenix.PubSub, name: Simulation.PubSub},
       {Registry, keys: :unique, name: Simulation.Registry},
       {DynamicSupervisor, name: Simulation.TileSupervisor, strategy: :one_for_one},
+      Simulation.StateCache,
+      Simulation.MessageBatcher,
+      Simulation.LoadMonitor,
       Simulation.Clock,
       SimulationWeb.Endpoint
     ]

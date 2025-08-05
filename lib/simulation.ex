@@ -4,7 +4,7 @@ defmodule Simulation do
   """
   require Logger
   
-  alias Simulation.{TileServer, Entity}
+  alias Simulation.{TileServer, Entity, StateCache}
   alias Simulation.Config.Simulation, as: SimConfig
 
   @doc """
@@ -61,21 +61,38 @@ defmodule Simulation do
   end
 
   @doc """
-  Returns the current state of all tiles in the grid using a simpler approach.
+  Returns the current state of all tiles in the grid using cache when possible.
+  Falls back to direct GenServer calls if cache is empty.
   """
   def get_grid_state_alt do
+    # Try to get from cache first
+    cached_states = StateCache.get_all_states()
+    
+    if map_size(cached_states) > 0 do
+      Logger.debug("get_grid_state_alt: Using cached states (#{map_size(cached_states)} tiles)")
+      cached_states
+    else
+      # Fallback to direct GenServer calls and populate cache
+      Logger.debug("get_grid_state_alt: Cache empty, fetching from GenServers")
+      get_grid_state_direct()
+    end
+  end
+  
+  @doc """
+  Direct GenServer-based grid state retrieval (bypasses cache).
+  Used as fallback and for cache population.
+  """
+  def get_grid_state_direct do
     try do
-      # Use Registry.lookup for each known tile instead of select
-      # First, let's get all children from the DynamicSupervisor
       children = DynamicSupervisor.which_children(Simulation.TileSupervisor)
-      Logger.debug("get_grid_state_alt: Found #{length(children)} supervisor children")
+      Logger.debug("get_grid_state_direct: Found #{length(children)} supervisor children")
       
       if length(children) == 0 do
-        Logger.debug("get_grid_state_alt: No children in supervisor")
+        Logger.debug("get_grid_state_direct: No children in supervisor")
         %{}
       else
         # Get states from all running tile processes
-        children
+        states = children
         |> Enum.map(fn {_, pid, _, _} ->
           case GenServer.call(pid, :get_state, 1000) do
             state -> 
@@ -83,12 +100,32 @@ defmodule Simulation do
           end
         end)
         |> Enum.into(%{})
+        
+        # Populate the cache with fresh data
+        StateCache.update_multiple_states(states)
+        Logger.debug("get_grid_state_direct: Populated cache with #{map_size(states)} states")
+        
+        states
       end
     rescue
       error -> 
-        Logger.error("Error in get_grid_state_alt: #{inspect(error)}")
+        Logger.error("Error in get_grid_state_direct: #{inspect(error)}")
         %{}
     end
+  end
+  
+  @doc """
+  Get only tiles that have changed since last UI update (for efficient LiveView updates).
+  """
+  def get_dirty_tiles do
+    # Get current states
+    current_states = get_grid_state_direct()
+    
+    # Find dirty tiles
+    dirty_tiles = StateCache.get_dirty_tiles(current_states)
+    
+    Logger.debug("get_dirty_tiles: Found #{map_size(dirty_tiles)} dirty tiles out of #{map_size(current_states)} total")
+    dirty_tiles
   end
 
   @doc """
