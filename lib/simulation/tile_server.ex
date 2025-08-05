@@ -3,7 +3,10 @@ defmodule Simulation.TileServer do
   A GenServer representing a single tile in the simulation grid.
   """
   use GenServer
-  alias Simulation.{Entity, Registry}
+  require Logger
+  
+  alias Simulation.Entity
+  alias Simulation.Config.Simulation, as: SimConfig
 
   defstruct id: nil,
             type: :conveyor,
@@ -35,12 +38,20 @@ defmodule Simulation.TileServer do
 
   @impl true
   def handle_cast({:tick, step_count}, state) do
+    # Debug: log tick for source tile
+    if state.type == :source and rem(step_count, 10) == 0 do
+      Logger.debug("Source tile #{inspect(state.id)} received tick #{step_count}, occupied: #{state.occupied_by != nil}")
+    end
+    
     new_state =
       case {state.type, state.occupied_by} do
         {type, %Entity{}} when type in [:conveyor, :delay] ->
           handle_occupied_tick(state)
         {:source, nil} ->
           handle_source_spawn(state, step_count)
+        {:source, %Entity{}} ->
+          # Source with entity should try to move it
+          handle_occupied_tick(state)
         _ ->
           state
       end
@@ -50,25 +61,33 @@ defmodule Simulation.TileServer do
   @impl true
   def handle_cast({:try_accept_entity, entity, from_pid}, state) do
     if state.occupied_by == nil do
+      Logger.debug("Tile #{inspect(state.id)} accepting entity from #{inspect(from_pid)}")
       GenServer.cast(from_pid, :entity_accepted)
       new_state = accept_entity(state, entity, from_pid)
       {:noreply, new_state}
     else
+      Logger.debug("Tile #{inspect(state.id)} is occupied, rejecting entity")
       {:noreply, state}
     end
   end
 
   @impl true
   def handle_cast(:entity_accepted, state) do
+    Logger.debug("Tile #{inspect(state.id)} received entity_accepted, clearing entity")
     new_state = %{state | occupied_by: nil, internal_counter: 0}
     {:noreply, new_state}
   end
 
   defp handle_occupied_tick(state) do
-    delay_time = Map.get(state.config, :delay_time, 1)
+    delay_time = case state.type do
+      :delay -> Map.get(state.config, :delay_time, SimConfig.get(:tile, :delay_default))
+      _ -> 0  # Conveyors move immediately
+    end
 
     if state.internal_counter >= delay_time do
+      Logger.debug("Tile #{inspect(state.id)} (#{state.type}) ready to move entity after #{state.internal_counter} ticks")
       try_move_entity(state)
+      # Keep the state as is - entity will be cleared when we receive :entity_accepted
       state
     else
       %{state | internal_counter: state.internal_counter + 1}
@@ -76,12 +95,14 @@ defmodule Simulation.TileServer do
   end
 
   defp handle_source_spawn(state, step_count) do
-    spawn_interval = Map.get(state.config, :spawn_interval, 5)
+    spawn_interval = Map.get(state.config, :spawn_interval, SimConfig.get(:entity, :spawn_interval))
 
     if state.internal_counter >= spawn_interval do
       entity = Entity.new(step_count)
       payload = %{id: state.id, entity: entity}
-      Phoenix.PubSub.broadcast(pubsub(), "sim_events", {:entity_spawned, payload})
+      Logger.debug("Source #{inspect(state.id)} spawning entity #{inspect(entity.id)}")
+      pubsub_topic = SimConfig.get(:pubsub, :topic)
+      Phoenix.PubSub.broadcast(pubsub(), pubsub_topic, {:entity_spawned, payload})
       %{state | occupied_by: entity, internal_counter: 0}
     else
       %{state | internal_counter: state.internal_counter + 1}
@@ -89,15 +110,17 @@ defmodule Simulation.TileServer do
   end
 
   defp accept_entity(state, entity, from_pid) do
-    {:ok, %{id: from_id}} = GenServer.call(from_pid, :get_state)
-    payload = %{from_id: from_id, to_id: state.id, entity: entity}
+    from_state = GenServer.call(from_pid, :get_state)
+    payload = %{from_id: from_state.id, to_id: state.id, entity: entity}
 
     case state.type do
       :sink ->
-        Phoenix.PubSub.broadcast(pubsub(), "sim_events", {:entity_consumed, payload})
+        pubsub_topic = SimConfig.get(:pubsub, :topic)
+        Phoenix.PubSub.broadcast(pubsub(), pubsub_topic, {:entity_consumed, payload})
         %{state | occupied_by: nil, internal_counter: 0}
       _ ->
-        Phoenix.PubSub.broadcast(pubsub(), "sim_events", {:entity_moved, payload})
+        pubsub_topic = SimConfig.get(:pubsub, :topic)
+        Phoenix.PubSub.broadcast(pubsub(), pubsub_topic, {:entity_moved, payload})
         %{state | occupied_by: entity, internal_counter: 0}
     end
   end
@@ -106,8 +129,14 @@ defmodule Simulation.TileServer do
     direction = Map.get(config, :direction, :north)
     neighbor_id = calculate_neighbor_id(id, direction)
 
-    if neighbor_pid = GenServer.whereis(via_tuple(neighbor_id)) do
-      GenServer.cast(neighbor_pid, {:try_accept_entity, entity, self()})
+    registry_name = SimConfig.get(:registry, :name)
+    case Registry.lookup(registry_name, neighbor_id) do
+      [{neighbor_pid, _}] ->
+        Logger.debug("Tile #{inspect(id)} attempting to move entity to #{inspect(neighbor_id)}")
+        GenServer.cast(neighbor_pid, {:try_accept_entity, entity, self()})
+      [] ->
+        Logger.debug("Tile #{inspect(id)} has no neighbor at #{inspect(neighbor_id)}")
+        :ok  # No neighbor found
     end
   end
 
@@ -120,5 +149,8 @@ defmodule Simulation.TileServer do
     end
   end
 
-  defp via_tuple(id), do: {:via, Registry, {Simulation.Registry, id}}
+  defp via_tuple(id) do
+    registry_name = SimConfig.get(:registry, :name)
+    {:via, Registry, {registry_name, id}}
+  end
 end

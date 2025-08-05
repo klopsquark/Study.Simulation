@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "permissions": {
+    "allow": [
+      "Bash(curl:*)",
+      "Bash(mix run:*)",
+      "Bash(mix phx.server:*)",
+      "Bash(mkdir:*)",
+      "Bash(mix test:*)",
+      "Bash(elixir:*)",
+      "Bash(mix compile)",
+      "Bash(pkill:*)",
+      "Bash(taskkill:*)"
+    ],
+    "deny": []
+  }
+}

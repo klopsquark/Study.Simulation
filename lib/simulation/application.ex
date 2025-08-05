@@ -1,9 +1,11 @@
 defmodule Simulation.Application do
-  # See https://hexdocs.pm/elixir/Application.html
-  # for more information on OTP Applications
   @moduledoc false
 
   use Application
+  require Logger
+  
+  alias Simulation.Config.{Grid}
+  alias Simulation.Config.Simulation, as: SimConfig
 
   @impl true
   def start(_type, _args) do
@@ -11,27 +13,74 @@ defmodule Simulation.Application do
       SimulationWeb.Telemetry,
       {DNSCluster, query: Application.get_env(:simulation, :dns_cluster_query) || :ignore},
       {Phoenix.PubSub, name: Simulation.PubSub},
-      # Start a worker by calling: Simulation.Worker.start_link(arg)
-      # {Simulation.Worker, arg},
-      # Start to serve requests, typically the last entry
       {Registry, keys: :unique, name: Simulation.Registry},
       {DynamicSupervisor, name: Simulation.TileSupervisor, strategy: :one_for_one},
-      {Phoenix.PubSub, name: Simulation.PubSub},
       Simulation.Clock,
       SimulationWeb.Endpoint
     ]
 
-    # See https://hexdocs.pm/elixir/Supervisor.html
-    # for other strategies and supported options
     opts = [strategy: :one_for_one, name: Simulation.Supervisor]
-    Supervisor.start_link(children, opts)
+    
+    case Supervisor.start_link(children, opts) do
+      {:ok, pid} ->
+        # Create a sample grid after the application has started
+        Task.start(fn ->
+          Logger.info("Waiting for system to stabilize...")
+          Process.sleep(1000)  # Give the system time to fully start
+          Logger.info("Starting grid creation...")
+          create_sample_grid()
+          Logger.info("Grid creation task completed.")
+        end)
+        {:ok, pid}
+      error ->
+        Logger.error("Failed to start application: #{inspect(error)}")
+        error
+    end
   end
 
-  # Tell Phoenix to update the endpoint configuration
-  # whenever the application is updated.
   @impl true
   def config_change(changed, _new, removed) do
     SimulationWeb.Endpoint.config_change(changed, removed)
     :ok
   end
+
+  defp create_sample_grid do
+    # Get the default layout from configuration
+    case Grid.get_layout() do
+      {:ok, layout_tiles} ->
+        # Convert layout format to grid_config format
+        grid_config = Enum.map(layout_tiles, fn tile ->
+          base_config = Map.take(tile, [:direction, :delay])
+          [id: {tile.x, tile.y}, type: tile.type, config: base_config]
+        end)
+        
+        Logger.info("Creating #{length(grid_config)} tiles from '#{SimConfig.get(:grid, :default_layout)}' layout...")
+        
+        try do
+          case Simulation.create_grid(grid_config) do
+            :ok -> 
+              Logger.info("Grid created successfully!")
+              # Verify the grid was created
+              Process.sleep(100)
+              Simulation.debug_registry()
+            error -> 
+              Logger.error("Error creating grid: #{inspect(error)}")
+          end
+        rescue
+          exception ->
+            Logger.error("Exception during grid creation: #{inspect(exception)}")
+            Logger.error("Stacktrace: #{inspect(__STACKTRACE__)}")
+        end
+        
+      {:error, reason} ->
+        Logger.error("Failed to get grid layout: #{reason}")
+    end
+  end
 end
+
+# Keep the old hardcoded layout as a comment for reference
+# defp create_sample_grid_old do
+#   # 10x10 grid with a winding path from source to sink
+#   grid_config = [
+#     # Source at top-left...
+#     # (rest of the old grid configuration)
